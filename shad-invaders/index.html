@@ -6,7 +6,8 @@
 		<meta name="viewport" content="width=device-width, user-scalable=no, minimum-scale=1.0, maximum-scale=1.0">
 		<meta name="author" content="Penchekrak"/>
 		<style>
-		body {color:white;}
+		body { color:white; overflow:hidden; }
+		canvas { display:block; touch-action:none; }
 		#info a {
 			color:#4d6675;
 		}
@@ -47,7 +48,7 @@
 			}
 		}
 		</style>
-        <link href='https://fonts.googleapis.com/css?family=Press Start 2P' rel='stylesheet'>
+		<link rel="preload" href="resources/play_automata.web.glb" as="fetch" crossorigin>
 	</head>
 	<body style="margin: 0;">
 		<canvas id="mobileJoystick"></canvas>
@@ -63,10 +64,6 @@
 		<script type="module">
 		import * as THREE from 'three';
 		import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-        import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
-		import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-		import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-		import { OutlinePass } from 'three/addons/postprocessing/OutlinePass.js';
 
 		// Configuration
 		const CONFIG = {
@@ -74,7 +71,7 @@
 			ship: { x: 50, y: 428 - 10, width: 10, height: 10, speed: 100 },
 			enemy: { speed: 30, rows: 3, cols: 7, width: 30, height: 25 },
 			bullet: { width: 4, height: 10, speed: 420 },
-			camera: { fov: 50, near: 0.1, far: 1000 },
+			rendering: { maxPixels: 2500000, touchMaxPixels: 1500000, maxPixelRatio: 2 },
 			effects: { damageShakeIntensity: 0.02, hitShakeIntensity: 0.01, shakeDuration: 100 },
 			gameplay: { autoShootInterval: 10, joystickMaxRotation: Math.PI/6 }
 		};
@@ -129,12 +126,10 @@
 			}
 
 			updateShip(deltaTime) {
-				if (this.ship.movingLeft && this.ship.x > 0) {
-					this.ship.x -= (this.ship.speed + Math.floor(this.score / 10) * 10) * deltaTime;
-				}
-				if (this.ship.movingRight && this.ship.x < CONFIG.canvas.width - this.ship.width) {
-					this.ship.x += (this.ship.speed + Math.floor(this.score / 10) * 10) * deltaTime;
-				}
+				const direction = Number(this.ship.movingRight) - Number(this.ship.movingLeft);
+				const speed = this.ship.speed + Math.floor(this.score / 10) * 10;
+				this.ship.x = THREE.MathUtils.clamp(this.ship.x + direction * speed * deltaTime,
+					0, CONFIG.canvas.width - this.ship.width);
 			}
 
 			updateBullets(deltaTime) {
@@ -200,20 +195,21 @@
 
 		// Canvas Rendering (moved up to be available for SceneManager)
 		class CanvasRenderer {
-			constructor() {
+			constructor(requestFrame) {
 				this.canvas = document.createElement('canvas');
 				this.canvas.width = CONFIG.canvas.width;
 				this.canvas.height = CONFIG.canvas.height;
-				this.ctx = this.canvas.getContext('2d');
+				this.ctx = this.canvas.getContext('2d', { alpha: false });
 
                 var font = new FontFace(
                     "font",
                     "url(https://fonts.gstatic.com/s/pressstart2p/v15/e3t4euO8T-267oIAQAu6jDQyK3nVivNm4I81.woff2)"
                 );
-                font.load().then((font) => {
-                    document.fonts.add(font);
-                });
-                this.ctx.font = "50px font";
+				font.load().then(font => {
+					document.fonts.add(font);
+					requestFrame();
+				}).catch(() => { /* Keep the monospace fallback when offline. */ });
+				this.ctx.font = "50px font, monospace";
 			}
 
 			clear() {
@@ -273,47 +269,46 @@
 
 		// Three.js Scene Management
 		class SceneManager {
-			constructor(canvasRenderer) {
+			constructor(canvasRenderer, requestFrame) {
 				this.scene = null;
 				this.camera = null;
 				this.renderer = null;
-				this.composer = null;
-				this.outlinePass = null;
-				this.bodyMesh = null;
+				this.requestFrame = requestFrame;
+				this.backdrop = new THREE.WebGLRenderTarget(1, 1);
+				this.white = new THREE.Color(0xffffff);
 				this.raycaster = new THREE.Raycaster();
 				this.controlBall = null;
                 this.restartButton = null;
 				this.bone = null;
-				this.controlBallInitialNDC = null;
+				this.controlBallInitialNDC = new THREE.Vector2();
+				this.pointerNDC = new THREE.Vector2();
 				this.canvasTexture = null;
 				this.canvasRenderer = canvasRenderer;
 			}
 
 			async initialize() {
                 this.setupRenderer();
-				this.setupScene();
-				await this.loadModel();
-				this.setupPostProcessing();
-				this.setupEventListeners();
-				return this;
-			}
-
-			setupScene() {
 				this.scene = new THREE.Scene();
-				this.scene.background = new THREE.Color(0xffffff);
-				
+				await this.loadModel();
+				window.addEventListener('resize', () => this.onWindowResize());
+				this.renderer.domElement.addEventListener('webglcontextrestored', () => {
+					this.backdropDirty = true;
+					this.requestFrame();
+				});
+				return this;
 			}
 
 			async loadModel() {
 				const gltfLoader = new GLTFLoader();
-				const gltf = await gltfLoader.loadAsync('resources/play_automata.glb');
+				const gltf = await gltfLoader.loadAsync('resources/play_automata.web.glb');
 				
 				this.scene.add(gltf.scene);
                 this.setupLights();
 				this.setupCameraFromGLTF(gltf);
-                this.onWindowResize();
 				this.findControlObjects();
 				this.setupMaterials();
+				this.setupOutlines();
+				this.onWindowResize();
 				
 				return gltf;
 			}
@@ -341,39 +336,28 @@
 
 			findControlObjects() {
 				this.scene.traverse((object) => {
-                    console.log(object.name);
 					if (object.name === 'LeftJoystickHead') {
 						this.controlBall = object;
 					}
 					if (object.name === 'Bone') {
 						this.bone = object;
 					}
-					if (object.name === 'lower_body') {
-						this.bodyMesh = object;
-					}
-                    if (object.name === 'upper_body') {
-                        this.upperBodyMesh = object;
-                    }
                     if (object.name === 'left_yellow_button') {
                         this.restartButton = object;
                     }
                     if (object.name === 'arcade') {
-                        console.log("arcade found");
                         this.arcadeMesh = object;
                     }
 				});
 
-				if (this.bone) {
-					const position = new THREE.Vector3();
-                    this.camera.updateMatrixWorld();
-                    this.camera.updateProjectionMatrix();
-					const projection = this.bone.getWorldPosition(position).project(this.camera);
-					this.controlBallInitialNDC = new THREE.Vector2(projection.x, projection.y); 
-				}
+				this.controls = [this.controlBall, this.restartButton];
 			}
 
 			setupMaterials() {
 				this.scene.traverse((object) => {
+					if (object.isLight) object.layers.enable(1);
+					// The three tiny indicator lights don't need a full-scene refraction pass.
+					if (object.material?.transmission) object.material.transmission = 0;
 					if (object.name === 'Rubber_Sleeve001') {
 						this.setupSkinning(object);
 					}
@@ -381,18 +365,12 @@
 					if (object.name === 'screen_glass') {
 						this.setupCanvasTexture(object);
 					}
+					// Render the bezel with the glass so its rounded corners still occlude it.
+					if (object.name === 'screen_frame') object.layers.set(1);
 
-                    if (object.name === 'guys') {
-                        // object.visible = false;
-                        let material = new THREE.MeshBasicMaterial();
-                        material.map = object.material.map;
-                        material.transparent = true;
-                        material.map.colorSpace = THREE.SRGBColorSpace;
-                        material.needsUpdate = true;
-                        // material.alphaMap = object.material.alphaMap;
-                        object.material = material;
-                        this.guysMesh = object;
-                    }
+					if (object.name === 'guys') {
+						object.material = new THREE.MeshBasicMaterial({ map: object.material.map, transparent: true });
+					}
 				});
 			}
 
@@ -411,135 +389,92 @@
 			}
 
 			setupCanvasTexture(object) {
-				const material = new THREE.MeshPhongMaterial();
 				this.canvasTexture = new THREE.CanvasTexture(this.canvasRenderer.canvas);
-                this.canvasTexture.flipY = false;
-                this.canvasTexture.needsUpdate = true;
-				material.map = this.canvasTexture;
-                material.emissiveMap = this.canvasTexture;
-                material.emissiveIntensity = 10;
-				object.material = material;
+				this.canvasTexture.flipY = false;
+				this.canvasTexture.generateMipmaps = false;
+				this.canvasTexture.minFilter = THREE.LinearFilter;
+				object.material = new THREE.MeshPhongMaterial({ map: this.canvasTexture });
+				object.layers.set(1);
 			}
 
 			setupRenderer() {
-				this.renderer = new THREE.WebGLRenderer({ antialias: true });
-				this.renderer.setPixelRatio(window.devicePixelRatio);
-				this.renderer.setSize(window.innerWidth, window.innerHeight);
+				this.renderer = new THREE.WebGLRenderer();
+				// Match the linear output of the original outline passes.
+				this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
 				document.body.appendChild(this.renderer.domElement);
 			}
 
-			setupPostProcessing() {
-				this.composer = new EffectComposer(this.renderer);
-
-				const renderPass = new RenderPass(this.scene, this.camera);
-				this.composer.addPass(renderPass);
-
-				this.outlinePass = new OutlinePass(
-					new THREE.Vector2(window.innerWidth, window.innerHeight),
-					this.scene,
-					this.camera
-				);
-
-                const outlinePassSettings = {
-                    edgeStrength: 10.0,
-                    edgeGlow: 0.0,
-                    edgeThickness: 2.0,
-                    pulsePeriod: 0,
-                    visibleEdgeColor: '#000000',
-                    hiddenEdgeColor: '#ffffff',
-                    overlayMaterial: {
-                        premultipliedAlpha: true,
-                        blending: THREE.MultiplyBlending
-                    }
-                };
-
-                Object.keys(outlinePassSettings).forEach(key => {
-                    if (key === 'visibleEdgeColor' || key === 'hiddenEdgeColor') {
-                        this.outlinePass[key].set(outlinePassSettings[key]);
-                    } else if (key === 'overlayMaterial') {
-                        Object.keys(outlinePassSettings[key]).forEach(subKey => {
-                            this.outlinePass[key][subKey] = outlinePassSettings[key][subKey];
-                        });
-                    } else {
-                        this.outlinePass[key] = outlinePassSettings[key];
-                    }
-                });
-
-				if (this.bodyMesh) {
-					this.outlinePass.selectedObjects = [this.bodyMesh];
+			setupOutlines() {
+				// Draw offset silhouettes behind each cabinet half, not full-screen edge filters.
+				const ink = new THREE.MeshBasicMaterial({ color: 0, depthWrite: false, side: THREE.DoubleSide });
+				const thickness = 0.0025;
+				const offset = new THREE.Matrix4();
+				for (const [name, order] of [['lower_body', -4], ['upper_body', -2]]) {
+					const body = this.scene.getObjectByName(name);
+					for (const mesh of body.children) {
+						const outline = new THREE.InstancedMesh(mesh.geometry, ink, 4);
+						[[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([x, y], i) => {
+							outline.setMatrixAt(i, offset.makeTranslation(x * thickness, y * thickness, 0));
+						});
+						outline.renderOrder = order;
+						mesh.renderOrder = order + 1;
+						mesh.add(outline);
+					}
 				}
-
-				this.composer.addPass(this.outlinePass);
-
-                this.outlinePass2 = new OutlinePass(
-                    new THREE.Vector2(window.innerWidth, window.innerHeight),
-                    this.scene,
-                    this.camera
-                );
-
-                const outlinePassSettings2 = {
-                    edgeStrength: 10.0,
-                    edgeGlow: 0.0,
-                    edgeThickness: 2.0,
-                    pulsePeriod: 0,
-                    visibleEdgeColor: '#000000',
-                    hiddenEdgeColor: '#000000',
-                    overlayMaterial: {
-                        premultipliedAlpha: false,
-                        blending: THREE.NormalBlending
-                    }
-                };
-
-                Object.keys(outlinePassSettings2).forEach(key => {
-                    if (key === 'visibleEdgeColor' || key === 'hiddenEdgeColor') {
-                        this.outlinePass2[key].set(outlinePassSettings2[key]);
-                    } else if (key === 'overlayMaterial') {
-                        Object.keys(outlinePassSettings2[key]).forEach(subKey => {
-                            this.outlinePass2[key][subKey] = outlinePassSettings2[key][subKey];
-                        });
-                    } else {
-                        this.outlinePass2[key] = outlinePassSettings2[key];
-                    }
-                });
-                
-                if (this.upperBodyMesh) {
-					this.outlinePass2.selectedObjects = [this.upperBodyMesh];
-				}
-
-                this.composer.addPass(this.outlinePass2);
-			}
-
-			setupEventListeners() {
-				window.addEventListener('resize', () => this.onWindowResize(), false);
 			}
 
 			onWindowResize() {
-				this.camera.aspect = window.innerWidth / window.innerHeight;
+				const width = window.innerWidth;
+				const height = window.innerHeight;
+				const { maxPixels, touchMaxPixels, maxPixelRatio } = CONFIG.rendering;
+				const budget = matchMedia('(pointer: coarse)').matches ? touchMaxPixels : maxPixels;
+				const ratio = Math.min(devicePixelRatio, maxPixelRatio, Math.sqrt(budget / (width * height)));
+				this.renderer.setDrawingBufferSize(width, height, ratio);
+				const canvas = this.renderer.domElement;
+				canvas.style.width = `${width}px`;
+				canvas.style.height = `${height}px`;
+				this.backdrop.setSize(canvas.width, canvas.height);
+				this.backdropDirty = true;
+				this.camera.aspect = width / height;
 				this.camera.updateProjectionMatrix();
-                this.camera.updateMatrixWorld();
-				this.renderer.setSize(window.innerWidth, window.innerHeight);
-				
-				if (this.composer) {
-					this.composer.setSize(window.innerWidth, window.innerHeight);
-				}
+				this.camera.updateMatrixWorld();
+				const pivot = this.bone.getWorldPosition(new THREE.Vector3()).project(this.camera);
+				this.controlBallInitialNDC.set(pivot.x, pivot.y);
+				this.requestFrame();
 			}
 
-			updateCanvasTexture() {
-				if (this.canvasTexture) {
-					this.canvasTexture.needsUpdate = true;
+			render(shaking) {
+				const { camera, scene, renderer, backdrop } = this;
+				if (shaking) {
+					// Keep the resting pose cached while the whole model moves.
+					camera.layers.enable(0);
+					camera.layers.enable(1);
+					scene.background = this.white;
+					renderer.render(scene, camera);
+					return;
 				}
-			}
 
-			render() {
-				if (this.composer) {
-					this.composer.render();
-				} else {
-					this.renderer.render(this.scene, this.camera);
+				const tilt = this.bone.rotation.z;
+				const button = this.restartButton.position.y;
+				if (this.backdropDirty || this.lastTilt !== tilt || this.lastButton !== button) {
+					camera.layers.set(0);
+					scene.background = this.white;
+					renderer.setRenderTarget(backdrop);
+					renderer.render(scene, camera);
+					renderer.setRenderTarget(null);
+					this.lastTilt = tilt;
+					this.lastButton = button;
+					this.backdropDirty = false;
 				}
+
+				// Layer 1 contains just the display, bezel and lights.
+				camera.layers.set(1);
+				scene.background = backdrop.texture;
+				renderer.render(scene, camera);
 			}
 
 			getMouseNDC(event) {
-				return new THREE.Vector2(
+				return this.pointerNDC.set(
 					(event.clientX / window.innerWidth) * 2 - 1,
 					-(event.clientY / window.innerHeight) * 2 + 1
 				);
@@ -547,15 +482,16 @@
 
 			raycastFromMouse(mouseNDC) {
 				this.raycaster.setFromCamera(mouseNDC, this.camera);
-				return this.raycaster.intersectObjects(this.scene.children, true);
+				return this.raycaster.intersectObjects(this.controls, false);
 			}
 		}
 
 		// Input Handling
 		class InputHandler {
-			constructor(sceneManager, gameState) {
+			constructor(sceneManager, gameState, startGame) {
 				this.sceneManager = sceneManager;
 				this.gameState = gameState;
+				this.startGame = startGame;
 				this.isDragging = false;
 				this.setupEventListeners();
 			}
@@ -565,62 +501,35 @@
 				canvas.addEventListener('pointerdown', (e) => this.onPointerDown(e));
 				canvas.addEventListener('pointermove', (e) => this.onPointerMove(e));
 				canvas.addEventListener('pointerup', (e) => this.onPointerUp(e));
+				canvas.addEventListener('pointercancel', () => this.onPointerUp());
 				window.addEventListener('keydown', (e) => this.onKeyDown(e));
 				window.addEventListener('keyup', (e) => this.onKeyUp(e));
-                // window.addEventListener("devicemotion", handleMotion, true);
-				
-				// Add click event for starting the game
-				canvas.addEventListener('click', () => this.startGameIfNotStarted());
-			}
-
-			startGameIfNotStarted() {
-                    // this.sceneManager.camera = this.sceneManager.cameras[1];
-				if (!this.gameState.started) {
-					this.gameState.started = true;
-				}
+				window.addEventListener('blur', () => this.onPointerUp());
 			}
 
 			onPointerDown(event) {
-				this.startGameIfNotStarted();
-                
 				const mouseNDC = this.sceneManager.getMouseNDC(event);
-				const intersects = this.sceneManager.raycastFromMouse(mouseNDC);
-                console.log(intersects);
-				// if (intersects.length > 0) {
-				// 	const intersect = intersects[0];
-				// 	const sphereGeometry = new THREE.SphereGeometry(0.1, 32, 32);
-				// 	const sphereMaterial = new THREE.MeshBasicMaterial({color: 0xff0000});
-				// 	const sphere = new THREE.Mesh(sphereGeometry, sphereMaterial);
-				// 	sphere.position.copy(intersect.point);
-				// 	this.sceneManager.scene.add(sphere);
-				// }
-				
-				if (intersects.length > 0 && intersects[0].object === this.sceneManager.controlBall) {
-					this.isDragging = true;
-				}
-                if (intersects.length > 0 && intersects[0].object === this.sceneManager.restartButton) {
-                    this.gameState.restart();
-                    this.sceneManager.restartButton.position.setY(-0.001);
-                }
+				const hit = this.sceneManager.raycastFromMouse(mouseNDC)[0]?.object;
+				this.isDragging = hit === this.sceneManager.controlBall;
+				const restart = hit === this.sceneManager.restartButton;
+				if (this.isDragging || restart) event.currentTarget.setPointerCapture(event.pointerId);
+				if (restart) this.sceneManager.restartButton.position.setY(-0.001);
+				this.startGame(restart);
 			}
 
 			onPointerMove(event) {
 				if (!this.isDragging) return;
 
 				const mouseNDC = this.sceneManager.getMouseNDC(event);
-				const direction = mouseNDC.sub(this.sceneManager.controlBallInitialNDC).normalize();
+				const direction = mouseNDC.sub(this.sceneManager.controlBallInitialNDC);
 				const rotationAngle = -Math.atan2(direction.x, direction.y);
 
-				
-				this.sceneManager.bone.rotation.z = Math.min(
-					Math.max(rotationAngle, -CONFIG.gameplay.joystickMaxRotation), 
-					CONFIG.gameplay.joystickMaxRotation
-				);
+				const limit = CONFIG.gameplay.joystickMaxRotation;
+				this.sceneManager.bone.rotation.z = THREE.MathUtils.clamp(rotationAngle, -limit, limit);
 
 				this.gameState.ship.movingLeft = this.sceneManager.bone.rotation.z > 0;
 				this.gameState.ship.movingRight = this.sceneManager.bone.rotation.z < 0;
-				
-				// this.sceneManager.controlBall.updateMatrixWorld();
+				this.sceneManager.requestFrame();
 			}
 
 			onPointerUp(event) {
@@ -629,17 +538,16 @@
 			}
             
             onKeyDown(event) {
-                this.startGameIfNotStarted();
+                if (event.repeat) return;
+                this.startGame();
                 if (event.key === "ArrowLeft") {
                     this.sceneManager.bone.rotation.z = CONFIG.gameplay.joystickMaxRotation;
                     this.gameState.ship.movingLeft = true;
                     this.gameState.ship.movingRight = false;
-                    // this.sceneManager.controlBall.updateMatrixWorld();
                 } else if (event.key === "ArrowRight") {
                     this.sceneManager.bone.rotation.z = -CONFIG.gameplay.joystickMaxRotation;
                     this.gameState.ship.movingRight = true;
                     this.gameState.ship.movingLeft = false;
-                    // this.sceneManager.controlBall.updateMatrixWorld();
                 }
             }
 
@@ -656,11 +564,7 @@
                 this.sceneManager.restartButton.position.setY(0);
                 this.gameState.ship.movingLeft = false;
                 this.gameState.ship.movingRight = false;
-                // this.sceneManager.controlBall.updateMatrixWorld();
-            }
-
-            handleMotion(event) {
-                const accelerationX = event.acceleration.x;
+                this.sceneManager.requestFrame();
             }
 		}
 
@@ -668,36 +572,58 @@
 		class EffectsManager {
 			constructor(sceneManager) {
 				this.sceneManager = sceneManager;
+				this.shakeUntil = 0;
+				this.sounds = [];
 			}
 
-            emitBlasterSound() {
-                if (Math.random() < 0.01) {
-                    const audio = new Audio("resources/bam.mp3");
-                    audio.play();
-                    return;
-                }
-                const audio = new Audio(`resources/piu${Math.floor(Math.random() * 8) + 1}.mp3`);
-                audio.play();
-            }
+			enableAudio() {
+				if (!window.AudioContext) return;
+				if (!this.audio) {
+					try {
+						this.audio = new AudioContext();
+					} catch {
+						// Some mobile browsers limit the number of active audio contexts.
+						return;
+					}
+					for (let i = 0; i <= 8; i++) {
+						const name = i === 0 ? 'bam' : `piu${i}`;
+						fetch(`resources/${name}.mp3`)
+							.then(response => response.arrayBuffer())
+							.then(bytes => this.audio.decodeAudioData(bytes))
+							.then(buffer => { this.sounds[i] = buffer; })
+							.catch(() => { /* A missing sound shouldn't interrupt play. */ });
+					}
+				}
+				if (this.audio.state === 'suspended') this.audio.resume().catch(() => {});
+			}
+
+			emitBlasterSound() {
+				const index = Math.random() < 0.01 ? 0 : Math.floor(Math.random() * 8) + 1;
+				const buffer = this.sounds[index];
+				if (!buffer || this.audio.state !== 'running') return;
+				const source = this.audio.createBufferSource();
+				source.buffer = buffer;
+				source.connect(this.audio.destination);
+				source.start();
+			}
 
 			triggerCameraShake(intensity, duration) {
+				this.intensity = intensity;
+				this.shakeUntil = performance.now() + duration;
+			}
 
-				const shakeCamera = () => {
-					this.sceneManager.arcadeMesh.rotation.x += (Math.random() - 0.5) * intensity;
-					this.sceneManager.arcadeMesh.rotation.y += (Math.random() - 0.5) * intensity * 2;
-					this.sceneManager.arcadeMesh.rotation.z += (Math.random() - 0.5) * intensity;
-				};
-
-				const resetCamera = () => {
-					this.sceneManager.arcadeMesh.rotation.x = 0;
-                    this.sceneManager.arcadeMesh.rotation.z = 0;
-				};
-
-				const shakeInterval = setInterval(shakeCamera, 10);
-				setTimeout(() => {
-					clearInterval(shakeInterval);
-					resetCamera();
-				}, duration);
+			updateShake(now) {
+				if (!this.shakeUntil) return false;
+				const rotation = this.sceneManager.arcadeMesh.rotation;
+				if (now >= this.shakeUntil) {
+					rotation.set(0, 0, 0);
+					this.shakeUntil = 0;
+					return false;
+				}
+				rotation.set((Math.random() - 0.5) * this.intensity,
+					(Math.random() - 0.5) * this.intensity * 2,
+					(Math.random() - 0.5) * this.intensity);
+				return true;
 			}
 		}
 
@@ -706,8 +632,6 @@
 			constructor(gameState, effectsManager) {
 				this.gameState = gameState;
 				this.effectsManager = effectsManager;
-				this.lastTime = performance.now();
-				this.accumulatedTime = 0;
 				this.shootAccumulatedTime = 0;
 			}
 
@@ -738,20 +662,21 @@
                         this.gameState.takeDamage();
                         this.gameState.enemies.splice(i, 1);
                         this.effectsManager.triggerCameraShake(CONFIG.effects.damageShakeIntensity, CONFIG.effects.shakeDuration);
+                        if (!this.gameState.is_alive) break;
                     }
                 }
             }
 
-			update() {
-                if (!this.gameState.started || !this.gameState.is_alive) {
-                    return;
-                }
+			update(elapsed) {
+				// Limit catch-up work and keep collision steps small on slow frames.
+				const duration = Math.min(elapsed, 0.1);
+				const steps = Math.ceil(duration * 60);
+				for (let i = 0; i < steps && this.gameState.is_alive; i++) {
+					this.step(duration / steps);
+				}
+			}
 
-                const currentTime = performance.now();
-                const deltaTime = (currentTime - this.lastTime) / 1000; // Convert to seconds
-                this.lastTime = currentTime;
-
-                this.accumulatedTime += deltaTime;
+			step(deltaTime) {
                 this.shootAccumulatedTime += deltaTime;
 
                 // Update ship movement
@@ -761,11 +686,11 @@
                 this.checkCollisions();
 
                 // Handle auto shooting based on time
-                const shootInterval = CONFIG.gameplay.autoShootInterval / 60; // Convert from frames to seconds
+                const shootInterval = CONFIG.gameplay.autoShootInterval / 60;
                 if (this.shootAccumulatedTime >= shootInterval) {
                     this.gameState.addBullet();
                     this.effectsManager.emitBlasterSound();
-                    this.shootAccumulatedTime = 0;
+                    this.shootAccumulatedTime -= shootInterval;
                 }
 
                 this.handleDamage();
@@ -776,21 +701,15 @@
 			}
 		}
 
-		// Add after CONFIG definition
 		class MobileJoystick {
-			constructor(canvas, gameState, sceneManager) {
+			constructor(canvas, gameState, sceneManager, startGame) {
 				this.canvas = canvas;
 				this.ctx = canvas.getContext('2d');
 				this.gameState = gameState;
 				this.sceneManager = sceneManager;
 				// Joystick state
-				this.isPressed = false;
-				this.centerX = canvas.width / 2;
-				this.centerY = canvas.height / 2;
 				this.baseRadius = 40;
 				this.stickRadius = 20;
-				this.currentX = this.centerX;
-				this.currentY = this.centerY;
 				this.maxDistance = 40;
 
 				// Setup canvas
@@ -798,12 +717,13 @@
 				window.addEventListener('resize', () => this.resizeCanvas());
 
 				// Touch events
-				canvas.addEventListener('touchstart', (e) => this.handleTouch(e), false);
+				canvas.addEventListener('touchstart', (e) => {
+					startGame(!gameState.is_alive);
+					this.handleTouch(e);
+				}, { passive: false });
 				canvas.addEventListener('touchmove', (e) => this.handleTouch(e), false);
 				canvas.addEventListener('touchend', () => this.resetStick(), false);
-
-				// Start render loop
-				this.render();
+				canvas.addEventListener('touchcancel', () => this.resetStick());
 			}
 
 			resizeCanvas() {
@@ -813,54 +733,36 @@
 				this.centerY = this.canvas.height / 2;
 				this.currentX = this.centerX;
 				this.currentY = this.centerY;
+				if (this.canvas.width) this.render();
 			}
 
 			handleTouch(event) {
-				if (!this.gameState.is_alive) {
-					this.gameState.restart();
-				}
 				event.preventDefault();
 				const touch = event.touches[0];
 				const rect = this.canvas.getBoundingClientRect();
 				const x = touch.clientX - rect.left;
 				const y = touch.clientY - rect.top;
 				
-				this.isPressed = true;
-				
 				// Calculate stick position
 				const deltaX = x - this.centerX;
 				const deltaY = y - this.centerY;
-				const distance = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
-				
-				if (distance > this.maxDistance) {
-					const angle = Math.atan2(deltaY, deltaX);
-					this.currentX = this.centerX + Math.cos(angle) * this.maxDistance;
-					this.currentY = this.centerY + Math.sin(angle) * this.maxDistance;
-				} else {
-					this.currentX = x;
-					this.currentY = y;
-				}
-
-				// Update game state based on stick position
-				console.log('joystick', this.currentX, this.centerX, this.maxDistance);
-				const normalizedX = (this.currentX - this.centerX) / this.maxDistance;
-				console.log('normalizedX', normalizedX);
-				this.gameState.ship.movingLeft = normalizedX < 0;
-				this.gameState.ship.movingRight = normalizedX > 0;
-				if (normalizedX < 0) {
-					this.sceneManager.bone.rotation.z = CONFIG.gameplay.joystickMaxRotation;
-				} else if (normalizedX > 0) {
-					this.sceneManager.bone.rotation.z = -CONFIG.gameplay.joystickMaxRotation;
-				}
+				const scale = Math.min(1, this.maxDistance / Math.hypot(deltaX, deltaY));
+				this.currentX = this.centerX + deltaX * scale;
+				this.currentY = this.centerY + deltaY * scale;
+				this.gameState.ship.movingLeft = deltaX < 0;
+				this.gameState.ship.movingRight = deltaX > 0;
+				this.sceneManager.bone.rotation.z = -Math.sign(deltaX) * CONFIG.gameplay.joystickMaxRotation;
+				this.render();
 			}
 
 			resetStick() {
-				this.isPressed = false;
 				this.currentX = this.centerX;
 				this.currentY = this.centerY;
 				this.gameState.ship.movingLeft = false;
 				this.gameState.ship.movingRight = false;
 				this.sceneManager.bone.rotation.z = 0;
+				this.sceneManager.requestFrame();
+				this.render();
 			}
 
 			render() {
@@ -878,17 +780,19 @@
 				this.ctx.arc(this.currentX, this.currentY, this.stickRadius, 0, Math.PI * 2);
 				this.ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
 				this.ctx.fill();
-
-				requestAnimationFrame(() => this.render());
 			}
 		}
 
 		// Main Application
 		class ShadInvaders {
 			constructor() {
+				this.requestFrame = this.requestFrame.bind(this);
+				this.animate = this.animate.bind(this);
+				this.frameId = null;
+				this.lastTime = null;
 				this.gameState = new GameState();
-				this.canvasRenderer = new CanvasRenderer();
-				this.sceneManager = new SceneManager(this.canvasRenderer);
+				this.canvasRenderer = new CanvasRenderer(this.requestFrame);
+				this.sceneManager = new SceneManager(this.canvasRenderer, this.requestFrame);
 				this.inputHandler = null;
 				this.effectsManager = null;
 				this.gameLogic = null;
@@ -899,28 +803,58 @@
 				await this.sceneManager.initialize();
 				
 				this.effectsManager = new EffectsManager(this.sceneManager);
-				this.inputHandler = new InputHandler(this.sceneManager, this.gameState);
+				const startGame = this.startGame.bind(this);
+				this.inputHandler = new InputHandler(this.sceneManager, this.gameState, startGame);
 				this.gameLogic = new GameLogic(this.gameState, this.effectsManager);
 				
 				// Initialize mobile joystick
 				const joystickCanvas = document.getElementById('mobileJoystick');
 				if (joystickCanvas) {
-					this.mobileJoystick = new MobileJoystick(joystickCanvas, this.gameState, this.sceneManager);
+					this.mobileJoystick = new MobileJoystick(joystickCanvas, this.gameState, this.sceneManager, startGame);
 				}
 				
-				this.gameState.createEnemies();
 				this.gameState.initialized = true;
-				
-				this.sceneManager.renderer.setAnimationLoop(() => this.animate());
+				document.addEventListener('visibilitychange', () => {
+					this.lastTime = null;
+					if (document.hidden) {
+						cancelAnimationFrame(this.frameId);
+						this.frameId = null;
+					} else {
+						this.requestFrame();
+					}
+				});
+				this.requestFrame();
 			}
 
-			animate() {
-				if (!this.gameState.initialized) return;
-				
-				this.gameLogic.update();
+			startGame(restart = false) {
+				this.effectsManager.enableAudio();
+				if (restart) this.gameState.restart();
+				if (!this.gameState.started) {
+					this.gameState.started = true;
+					this.gameState.createEnemies();
+					this.gameLogic.shootAccumulatedTime = 0;
+					this.lastTime = null;
+				}
+				this.requestFrame();
+			}
+
+			requestFrame() {
+				if (this.gameState.initialized && !document.hidden && this.frameId === null) {
+					this.frameId = requestAnimationFrame(this.animate);
+				}
+			}
+
+			animate(now) {
+				this.frameId = null;
+				if (this.gameState.started && this.gameState.is_alive) {
+					this.gameLogic.update((now - (this.lastTime ?? now)) / 1000);
+					this.lastTime = now;
+				}
+				const shaking = this.effectsManager.updateShake(now);
 				this.canvasRenderer.render(this.gameState);
-				this.sceneManager.updateCanvasTexture();
-				this.sceneManager.render();
+				this.sceneManager.canvasTexture.needsUpdate = true;
+				this.sceneManager.render(shaking);
+				if (shaking || (this.gameState.started && this.gameState.is_alive)) this.requestFrame();
 			}
 
 			// Public API for easy extension
@@ -941,7 +875,7 @@
 		const game = new ShadInvaders();
 		game.initialize();
 
-		// Export for potential Three.js composer integration
+		// Public game API
 		window.ShadInvaders = {
 			game,
 			CONFIG,
