@@ -65,207 +65,9 @@
 		import * as THREE from 'three';
 		import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-		// Configuration
-		const CONFIG = {
-			canvas: { width: 428, height: 428 },
-			ship: { x: 50, y: 428 - 10, width: 10, height: 10, speed: 100 },
-			enemy: { speed: 30, rows: 3, cols: 7, width: 30, height: 25 },
-			bullet: { width: 4, height: 10, speed: 420 },
-			rendering: { maxPixels: 2500000, touchMaxPixels: 1500000, maxPixelRatio: 2 },
-			effects: { damageShakeIntensity: 0.02, hitShakeIntensity: 0.01, shakeDuration: 100 },
-			gameplay: { autoShootInterval: 10, joystickMaxRotation: Math.PI/6 }
-		};
-
-        function fillTextMultiLine(ctx, text, x, y) {
-            var lineHeight = ctx.measureText("M").width * 1.2;
-            var lines = text.split("\n");
-            for (var i = 0; i < lines.length; ++i) {
-                ctx.fillText(lines[i], x, y);
-                y += lineHeight;
-            }
-        }
-
-		// Game State Management
-		class GameState {
-			constructor() {
-				this.ship = { 
-					...CONFIG.ship, 
-					bullets: [], 
-					movingLeft: false, 
-					movingRight: false 
-				};
-				this.enemies = [];
-                this.health = 3;
-                this.score = 0;
-				this.initialized = false;
-                this.is_alive = true;
-                this.started = false;
-			}
-
-			reset() {
-				this.ship.bullets = [];
-				this.enemies = [];
-				this.createEnemies();
-			}
-
-			createEnemies() {
-                if (!this.started) {
-                    return;
-                }
-				this.enemies = [];
-				for (let i = 0; i < CONFIG.enemy.cols; i++) {
-					for (let j = 0; j < CONFIG.enemy.rows; j++) {
-						this.enemies.push({ 
-							x: i * 50 + 50, 
-							y: j * 40 + 10, 
-							width: CONFIG.enemy.width, 
-							height: CONFIG.enemy.height 
-						});
-					}
-				}
-			}
-
-			updateShip(deltaTime) {
-				const direction = Number(this.ship.movingRight) - Number(this.ship.movingLeft);
-				const speed = this.ship.speed + Math.floor(this.score / 10) * 10;
-				this.ship.x = THREE.MathUtils.clamp(this.ship.x + direction * speed * deltaTime,
-					0, CONFIG.canvas.width - this.ship.width);
-			}
-
-			updateBullets(deltaTime) {
-				for (let i = this.ship.bullets.length - 1; i >= 0; i--) {
-					const bullet = this.ship.bullets[i];
-					bullet.y -= bullet.speed * deltaTime;
-					
-					if (bullet.y < -bullet.height) {
-						this.ship.bullets.splice(i, 1);
-					}
-				}
-			}
-
-			updateEnemies(deltaTime) {
-				for (const enemy of this.enemies) {
-					enemy.y += (CONFIG.enemy.speed + Math.floor(this.score / 10) * 10) * deltaTime;
-				}
-			}
-
-			addBullet() {
-				this.ship.bullets.push({ 
-					x: this.ship.x + this.ship.width / 2 - CONFIG.bullet.width / 2, 
-					y: this.ship.y, 
-					width: CONFIG.bullet.width, 
-					height: CONFIG.bullet.height, 
-					speed: CONFIG.bullet.speed 
-				});
-			}
-
-            takeDamage() {
-                this.health--;
-                if (this.health <= 0) {
-                    this.health = 0;
-                    this.gameOver();
-                }
-            }
-
-            gameOver() {
-                this.is_alive = false;
-				var request = new window.XMLHttpRequest()
-				request.open('POST', '/score', true)
-				request.setRequestHeader('Content-Type', 'application/json; charset=UTF-8')
-				request.send('{"score": ' + this.score + '}')
-            }
-
-            addScore(points) {
-                this.score += points;
-            }
-
-            restart() {
-                this.started = false;
-                this.is_alive = true;
-                this.health = 3;
-                this.score = 0;
-                this.ship.x = 50;
-                this.ship.y = 428 - 10;
-                this.ship.bullets = [];
-                this.enemies = [];
-                this.createEnemies();
-            }
-
-		}
-
-		// Canvas Rendering (moved up to be available for SceneManager)
-		class CanvasRenderer {
-			constructor(requestFrame) {
-				this.canvas = document.createElement('canvas');
-				this.canvas.width = CONFIG.canvas.width;
-				this.canvas.height = CONFIG.canvas.height;
-				this.ctx = this.canvas.getContext('2d', { alpha: false });
-
-                var font = new FontFace(
-                    "font",
-                    "url(https://fonts.gstatic.com/s/pressstart2p/v15/e3t4euO8T-267oIAQAu6jDQyK3nVivNm4I81.woff2)"
-                );
-				font.load().then(font => {
-					document.fonts.add(font);
-					requestFrame();
-				}).catch(() => { /* Keep the monospace fallback when offline. */ });
-				this.ctx.font = "50px font, monospace";
-			}
-
-			clear() {
-				this.ctx.fillStyle = 'black';
-				this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-			}
-
-			drawShip(ship) {
-				this.ctx.fillStyle = 'white';
-				this.ctx.fillRect(ship.x, ship.y, ship.width, ship.height);
-			}
-
-			drawBullets(bullets) {
-				this.ctx.fillStyle = 'yellow';
-				for (const bullet of bullets) {
-					this.ctx.fillRect(bullet.x, bullet.y, bullet.width, bullet.height);
-				}
-			}
-
-			drawEnemies(enemies) {
-				this.ctx.fillStyle = 'red';
-				for (const enemy of enemies) {
-					this.ctx.fillRect(enemy.x + enemy.width / 4, enemy.y, enemy.width / 2, enemy.height);
-                    this.ctx.fillRect(enemy.x, enemy.y + enemy.height / 4, enemy.width, enemy.height / 2);
-				}
-			}
-
-            drawHealth(health) {
-                this.ctx.fillStyle = 'white';
-                this.ctx.fillText("❤".repeat(health), 275, 50);
-            }
-
-            drawScore(score) {
-                this.ctx.fillStyle = 'white';
-                this.ctx.fillText(score, 20, 75);
-            }
-
-			render(gameState) {
-                this.clear();
-                if (!gameState.started) {
-                    this.ctx.fillStyle = 'white';
-                    fillTextMultiLine(this.ctx, "Start", CONFIG.canvas.width / 2 - 110, CONFIG.canvas.height / 2);
-                    return;
-                }
-                if (!gameState.is_alive) {  
-                    this.ctx.fillStyle = 'white';
-                    fillTextMultiLine(this.ctx, "Game\nOver", CONFIG.canvas.width / 2 - 100, CONFIG.canvas.height / 2);
-                    return;
-                }
-                this.drawShip(gameState.ship);
-                this.drawBullets(gameState.ship.bullets);
-                this.drawEnemies(gameState.enemies);
-                this.drawHealth(gameState.health);
-                this.drawScore(gameState.score);
-			}
-		}
+		import { CONFIG, GameState, GameLogic } from './gameplay.mjs';
+		import { CanvasRenderer } from './display.js';
+		import { EffectsManager } from './effects.js';
 
 		// Three.js Scene Management
 		class SceneManager {
@@ -280,7 +82,6 @@
 				this.controlBall = null;
                 this.restartButton = null;
 				this.bone = null;
-				this.controlBallInitialNDC = new THREE.Vector2();
 				this.pointerNDC = new THREE.Vector2();
 				this.canvasTexture = null;
 				this.canvasRenderer = canvasRenderer;
@@ -315,7 +116,21 @@
 
 			setupCameraFromGLTF(gltf) {
 				this.cameras = gltf.cameras;
-				this.camera = this.cameras[0];
+				this.camera = this.cameras[0].clone();
+				this.focus = 0;
+			}
+
+			frameCabinet() {
+				const [far, near] = this.cameras;
+				const t = THREE.MathUtils.smoothstep(this.focus, 0, 1);
+				const camera = this.camera;
+				camera.position.lerpVectors(far.position, near.position, t);
+				camera.quaternion.slerpQuaternions(far.quaternion, near.quaternion, t);
+				camera.fov = THREE.MathUtils.lerp(far.fov, near.fov, t);
+				camera.zoom = THREE.MathUtils.lerp(1, Math.min(1.24, camera.aspect * 1.7), t);
+				camera.updateProjectionMatrix();
+				camera.updateMatrixWorld();
+				this.backdropDirty = true;
 			}
 
             setupLights() {
@@ -393,7 +208,8 @@
 				this.canvasTexture.flipY = false;
 				this.canvasTexture.generateMipmaps = false;
 				this.canvasTexture.minFilter = THREE.LinearFilter;
-				object.material = new THREE.MeshPhongMaterial({ map: this.canvasTexture });
+				this.canvasTexture.magFilter = THREE.NearestFilter;
+				object.material = new THREE.MeshBasicMaterial({ map: this.canvasTexture });
 				object.layers.set(1);
 			}
 
@@ -434,19 +250,15 @@
 				canvas.style.width = `${width}px`;
 				canvas.style.height = `${height}px`;
 				this.backdrop.setSize(canvas.width, canvas.height);
-				this.backdropDirty = true;
 				this.camera.aspect = width / height;
-				this.camera.updateProjectionMatrix();
-				this.camera.updateMatrixWorld();
-				const pivot = this.bone.getWorldPosition(new THREE.Vector3()).project(this.camera);
-				this.controlBallInitialNDC.set(pivot.x, pivot.y);
+				this.frameCabinet();
 				this.requestFrame();
 			}
 
-			render(shaking) {
+			render(moving) {
 				const { camera, scene, renderer, backdrop } = this;
-				if (shaking) {
-					// Keep the resting pose cached while the whole model moves.
+				if (moving) {
+					// Skip the cache during camera transitions and cabinet shake.
 					camera.layers.enable(0);
 					camera.layers.enable(1);
 					scene.background = this.white;
@@ -467,7 +279,7 @@
 					this.backdropDirty = false;
 				}
 
-				// Layer 1 contains just the display, bezel and lights.
+				// Render the display, bezel and animated debris over the cached cabinet.
 				camera.layers.set(1);
 				scene.background = backdrop.texture;
 				renderer.render(scene, camera);
@@ -511,6 +323,7 @@
 				const mouseNDC = this.sceneManager.getMouseNDC(event);
 				const hit = this.sceneManager.raycastFromMouse(mouseNDC)[0]?.object;
 				this.isDragging = hit === this.sceneManager.controlBall;
+				if (this.isDragging) this.dragStart = mouseNDC.x;
 				const restart = hit === this.sceneManager.restartButton;
 				if (this.isDragging || restart) event.currentTarget.setPointerCapture(event.pointerId);
 				if (restart) this.sceneManager.restartButton.position.setY(-0.001);
@@ -521,14 +334,11 @@
 				if (!this.isDragging) return;
 
 				const mouseNDC = this.sceneManager.getMouseNDC(event);
-				const direction = mouseNDC.sub(this.sceneManager.controlBallInitialNDC);
-				const rotationAngle = -Math.atan2(direction.x, direction.y);
-
+				const tilt = (this.dragStart - mouseNDC.x) * 6;
 				const limit = CONFIG.gameplay.joystickMaxRotation;
-				this.sceneManager.bone.rotation.z = THREE.MathUtils.clamp(rotationAngle, -limit, limit);
-
-				this.gameState.ship.movingLeft = this.sceneManager.bone.rotation.z > 0;
-				this.gameState.ship.movingRight = this.sceneManager.bone.rotation.z < 0;
+				this.sceneManager.bone.rotation.z = THREE.MathUtils.clamp(tilt, -limit, limit);
+				this.gameState.ship.movingLeft = tilt > 0.04;
+				this.gameState.ship.movingRight = tilt < -0.04;
 				this.sceneManager.requestFrame();
 			}
 
@@ -536,169 +346,35 @@
 				this.isDragging = false;
 				this.resetJoystick();
 			}
-            
-            onKeyDown(event) {
-                if (event.repeat) return;
-                this.startGame();
-                if (event.key === "ArrowLeft") {
-                    this.sceneManager.bone.rotation.z = CONFIG.gameplay.joystickMaxRotation;
-                    this.gameState.ship.movingLeft = true;
-                    this.gameState.ship.movingRight = false;
-                } else if (event.key === "ArrowRight") {
-                    this.sceneManager.bone.rotation.z = -CONFIG.gameplay.joystickMaxRotation;
-                    this.gameState.ship.movingRight = true;
-                    this.gameState.ship.movingLeft = false;
-                }
-            }
 
-            onKeyUp(event) {
-                if (event.key === "ArrowLeft") {
-                    this.resetJoystick();
-                } else if (event.key === "ArrowRight") {
-                    this.resetJoystick();
-                }
-            }
+			onKeyDown(event) {
+				if (!['ArrowLeft', 'ArrowRight', ' ', 'Enter'].includes(event.key)) return;
+				event.preventDefault();
+				if (event.repeat) return;
+				this.startGame();
+				this.key(event.key, true);
+			}
 
-            resetJoystick() {
+			onKeyUp(event) {
+				this.key(event.key, false);
+			}
+
+			key(key, down) {
+				if (key !== 'ArrowLeft' && key !== 'ArrowRight') return;
+				const ship = this.gameState.ship;
+				if (key === 'ArrowLeft') ship.movingLeft = down;
+				if (key === 'ArrowRight') ship.movingRight = down;
+				this.sceneManager.bone.rotation.z = (ship.movingLeft - ship.movingRight) * CONFIG.gameplay.joystickMaxRotation;
+				this.sceneManager.requestFrame();
+			}
+
+			resetJoystick() {
                 this.sceneManager.bone.rotation.z = 0;
                 this.sceneManager.restartButton.position.setY(0);
                 this.gameState.ship.movingLeft = false;
                 this.gameState.ship.movingRight = false;
                 this.sceneManager.requestFrame();
             }
-		}
-
-		// Effects Management
-		class EffectsManager {
-			constructor(sceneManager) {
-				this.sceneManager = sceneManager;
-				this.shakeUntil = 0;
-				this.sounds = [];
-			}
-
-			enableAudio() {
-				if (!window.AudioContext) return;
-				if (!this.audio) {
-					try {
-						this.audio = new AudioContext();
-					} catch {
-						// Some mobile browsers limit the number of active audio contexts.
-						return;
-					}
-					for (let i = 0; i <= 8; i++) {
-						const name = i === 0 ? 'bam' : `piu${i}`;
-						fetch(`resources/${name}.mp3`)
-							.then(response => response.arrayBuffer())
-							.then(bytes => this.audio.decodeAudioData(bytes))
-							.then(buffer => { this.sounds[i] = buffer; })
-							.catch(() => { /* A missing sound shouldn't interrupt play. */ });
-					}
-				}
-				if (this.audio.state === 'suspended') this.audio.resume().catch(() => {});
-			}
-
-			emitBlasterSound() {
-				const index = Math.random() < 0.01 ? 0 : Math.floor(Math.random() * 8) + 1;
-				const buffer = this.sounds[index];
-				if (!buffer || this.audio.state !== 'running') return;
-				const source = this.audio.createBufferSource();
-				source.buffer = buffer;
-				source.connect(this.audio.destination);
-				source.start();
-			}
-
-			triggerCameraShake(intensity, duration) {
-				this.intensity = intensity;
-				this.shakeUntil = performance.now() + duration;
-			}
-
-			updateShake(now) {
-				if (!this.shakeUntil) return false;
-				const rotation = this.sceneManager.arcadeMesh.rotation;
-				if (now >= this.shakeUntil) {
-					rotation.set(0, 0, 0);
-					this.shakeUntil = 0;
-					return false;
-				}
-				rotation.set((Math.random() - 0.5) * this.intensity,
-					(Math.random() - 0.5) * this.intensity * 2,
-					(Math.random() - 0.5) * this.intensity);
-				return true;
-			}
-		}
-
-		// Game Logic
-		class GameLogic {
-			constructor(gameState, effectsManager) {
-				this.gameState = gameState;
-				this.effectsManager = effectsManager;
-				this.shootAccumulatedTime = 0;
-			}
-
-			checkCollisions() {
-				for (let i = this.gameState.ship.bullets.length - 1; i >= 0; i--) {
-					for (let j = this.gameState.enemies.length - 1; j >= 0; j--) {
-						if (this.isColliding(this.gameState.ship.bullets[i], this.gameState.enemies[j])) {
-							this.gameState.ship.bullets.splice(i, 1);
-							this.gameState.enemies.splice(j, 1);
-                            this.gameState.addScore(1);
-							this.effectsManager.triggerCameraShake(CONFIG.effects.hitShakeIntensity, CONFIG.effects.shakeDuration);
-							break;
-						}
-					}
-				}
-			}
-
-			isColliding(rect1, rect2) {
-				return rect1.x < rect2.x + rect2.width &&
-					   rect1.x + rect1.width > rect2.x &&
-					   rect1.y < rect2.y + rect2.height &&
-					   rect1.y + rect1.height > rect2.y;
-			}
-
-			handleDamage() {
-                for (let i = this.gameState.enemies.length - 1; i >= 0; i--) {
-                    if (this.gameState.enemies[i].y > CONFIG.canvas.height - CONFIG.enemy.height / 2) {
-                        this.gameState.takeDamage();
-                        this.gameState.enemies.splice(i, 1);
-                        this.effectsManager.triggerCameraShake(CONFIG.effects.damageShakeIntensity, CONFIG.effects.shakeDuration);
-                        if (!this.gameState.is_alive) break;
-                    }
-                }
-            }
-
-			update(elapsed) {
-				// Limit catch-up work and keep collision steps small on slow frames.
-				const duration = Math.min(elapsed, 0.1);
-				const steps = Math.ceil(duration * 60);
-				for (let i = 0; i < steps && this.gameState.is_alive; i++) {
-					this.step(duration / steps);
-				}
-			}
-
-			step(deltaTime) {
-                this.shootAccumulatedTime += deltaTime;
-
-                // Update ship movement
-                this.gameState.updateShip(deltaTime);
-                this.gameState.updateBullets(deltaTime);
-                this.gameState.updateEnemies(deltaTime);
-                this.checkCollisions();
-
-                // Handle auto shooting based on time
-                const shootInterval = CONFIG.gameplay.autoShootInterval / 60;
-                if (this.shootAccumulatedTime >= shootInterval) {
-                    this.gameState.addBullet();
-                    this.effectsManager.emitBlasterSound();
-                    this.shootAccumulatedTime -= shootInterval;
-                }
-
-                this.handleDamage();
-
-                if (this.gameState.enemies.length === 0) {
-                    this.gameState.createEnemies();
-                }
-			}
 		}
 
 		class MobileJoystick {
@@ -718,7 +394,7 @@
 
 				// Touch events
 				canvas.addEventListener('touchstart', (e) => {
-					startGame(!gameState.is_alive);
+					startGame();
 					this.handleTouch(e);
 				}, { passive: false });
 				canvas.addEventListener('touchmove', (e) => this.handleTouch(e), false);
@@ -749,9 +425,10 @@
 				const scale = Math.min(1, this.maxDistance / Math.hypot(deltaX, deltaY));
 				this.currentX = this.centerX + deltaX * scale;
 				this.currentY = this.centerY + deltaY * scale;
-				this.gameState.ship.movingLeft = deltaX < 0;
-				this.gameState.ship.movingRight = deltaX > 0;
-				this.sceneManager.bone.rotation.z = -Math.sign(deltaX) * CONFIG.gameplay.joystickMaxRotation;
+				const normalizedX = (this.currentX - this.centerX) / this.maxDistance;
+				this.gameState.ship.movingLeft = normalizedX < -0.12;
+				this.gameState.ship.movingRight = normalizedX > 0.12;
+				this.sceneManager.bone.rotation.z = -normalizedX * CONFIG.gameplay.joystickMaxRotation;
 				this.render();
 			}
 
@@ -828,11 +505,8 @@
 
 			startGame(restart = false) {
 				this.effectsManager.enableAudio();
-				if (restart) this.gameState.restart();
-				if (!this.gameState.started) {
-					this.gameState.started = true;
-					this.gameState.createEnemies();
-					this.gameLogic.shootAccumulatedTime = 0;
+				if (restart || !this.gameState.started || !this.gameState.is_alive) {
+					this.gameState.restart();
 					this.lastTime = null;
 				}
 				this.requestFrame();
@@ -846,15 +520,21 @@
 
 			animate(now) {
 				this.frameId = null;
-				if (this.gameState.started && this.gameState.is_alive) {
-					this.gameLogic.update((now - (this.lastTime ?? now)) / 1000);
-					this.lastTime = now;
+				const dt = THREE.MathUtils.clamp((now - (this.lastTime ?? now)) / 1000, 0, 0.1);
+				this.lastTime = now;
+				const { gameState: state, sceneManager: scene, effectsManager: effects } = this;
+				const focusing = scene.focus < 1 && (state.started || scene.camera.aspect < 0.8);
+				if (focusing) {
+					scene.focus = effects.reduced ? 1 : Math.min(1, scene.focus + dt * 1.8);
+					scene.frameCabinet();
 				}
-				const shaking = this.effectsManager.updateShake(now);
-				this.canvasRenderer.render(this.gameState);
-				this.sceneManager.canvasTexture.needsUpdate = true;
-				this.sceneManager.render(shaking);
-				if (shaking || (this.gameState.started && this.gameState.is_alive)) this.requestFrame();
+				this.gameLogic.update(dt);
+				effects.update(dt);
+				this.canvasRenderer.render(state, effects, now / 1000);
+				scene.canvasTexture.needsUpdate = true;
+				const zooming = focusing && scene.focus < 1;
+				scene.render(zooming || effects.shake > 0);
+				if (zooming || effects.active || (state.started && state.is_alive)) this.requestFrame();
 			}
 
 			// Public API for easy extension
